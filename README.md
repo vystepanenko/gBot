@@ -392,13 +392,14 @@ with Terraform in [tf-gke-infra](https://github.com/vystepanenko/tf-gke-infra); 
 
 `reconcileStrategy: Revision` builds a new chart artifact (`1.1.0+<commit>`) for every commit on `develop`.
 With the default `ChartVersion` Flux would only upgrade when `version` in `helm/Chart.yaml` changes, and CI
-changes `image.tag` in `values.yaml`, not the chart version. The Secret `gbot` is created by hand, before the
-`HelmRelease` is committed (see [Helm](#helm)).
+changes `image.tag` in `values.yaml`, not the chart version. The Secret `gbot` is created by hand in the `gbot`
+namespace, before the `HelmRelease` is committed (`kubectl -n gbot create secret generic gbot --from-literal=token=...`,
+see [flux-gitops](https://github.com/vystepanenko/flux-gitops#the-token-secret)).
 
 ```bash
 flux get sources git gbot -n gbot     # develop@sha1:<commit of the tag update>
 flux get helmreleases -n gbot         # 1.1.0+<same commit>, Ready
-kubectl get deploy gbot -n gbot -o jsonpath='{..image}'   # ...:v1.0.0-<commit>-linux-amd64
+kubectl get deploy gbot -n gbot -o jsonpath='{..image}'   # ...:v1.0.0-<code commit>-linux-amd64
 ```
 
 ## Jenkins pipeline

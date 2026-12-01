@@ -223,7 +223,7 @@ make clean VERSION=v1.0.0 TARGETARCH=amd64    # without VERSION, clean targets t
 
 The bot can be installed on a Kubernetes cluster with the Helm chart from the [GitHub releases](https://github.com/vystepanenko/gBot/releases).
 The chart source is in [`helm/`](helm); on the `develop` branch it is deployed automatically by ArgoCD
-(see [CI/CD](#cicd)). The steps below install the published chart `1.0.0`.
+or Flux (see [CI/CD](#cicd) and [Delivery with Flux](#delivery-with-flux)). The steps below install the published chart `1.0.0`.
 
 1. Create a Telegram bot token with [@BotFather](https://t.me/BotFather) (see [Getting a bot token](#getting-a-bot-token)).
 2. Store it in a Kubernetes Secret. The chart reads the key `token` from the Secret `gbot` into `TELE_TOKEN`:
@@ -376,6 +376,30 @@ Then send `/version` to the bot: it answers with the same `v1.0.0-<commit>` as `
 
 ArgoCD UI: `kubectl port-forward svc/argocd-server -n argocd 8080:443`, open https://localhost:8080,
 user `admin`, password from `kubectl get secret argocd-initial-admin-secret -n argocd -o jsonpath='{.data.password}' | base64 -d`.
+
+### Delivery with Flux
+
+The same tag-update commit can be delivered by [Flux](https://fluxcd.io/) instead of ArgoCD: CI does not change,
+Flux is just another consumer of `helm/` on `develop`. The GKE cluster, Flux and its GitOps repository are created
+with Terraform in [tf-gke-infra](https://github.com/vystepanenko/tf-gke-infra); the gBot manifests live in
+[flux-gitops](https://github.com/vystepanenko/flux-gitops) under `clusters/gbot/`:
+
+| Object | Spec |
+|--------|------|
+| `Namespace gbot` | — |
+| `GitRepository gbot` | this repo, branch `develop`, checked every minute |
+| `HelmRelease gbot` | chart `./helm` from `GitRepository/gbot`, `reconcileStrategy: Revision`, every minute |
+
+`reconcileStrategy: Revision` builds a new chart artifact (`1.1.0+<commit>`) for every commit on `develop`.
+With the default `ChartVersion` Flux would only upgrade when `version` in `helm/Chart.yaml` changes, and CI
+changes `image.tag` in `values.yaml`, not the chart version. The Secret `gbot` is created by hand, before the
+`HelmRelease` is committed (see [Helm](#helm)).
+
+```bash
+flux get sources git gbot -n gbot     # develop@sha1:<commit of the tag update>
+flux get helmreleases -n gbot         # 1.1.0+<same commit>, Ready
+kubectl get deploy gbot -n gbot -o jsonpath='{..image}'   # ...:v1.0.0-<commit>-linux-amd64
+```
 
 ## Jenkins pipeline
 

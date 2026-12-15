@@ -11,5 +11,15 @@ image:
 teleToken:
   secretName: gbot
   secretKey: token
+otel:
+  # URL with the scheme, e.g. http://otel-collector.monitoring:4317 (without it the bot starts, but
+  # every export fails). Empty = traces and metrics are not exported
+  endpoint: ""
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
 nameOverride: ""
 fullnameOverride: ""

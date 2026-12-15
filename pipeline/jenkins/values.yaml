@@ -4,7 +4,7 @@ controller:
   image:
     registry: docker.io/library
     repository: gbot-jenkins
-    tag: 2.580.2-jdk25-go1.25
+    tag: 2.580.2-jdk25-go1.26
     pullPolicy: Never
   # Builds run on the controller itself
   numExecutors: 1

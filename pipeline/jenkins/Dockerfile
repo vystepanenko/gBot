@@ -7,7 +7,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends make \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=quay.io/projectquay/golang:1.25 /usr/local/go /usr/local/go
+COPY --from=quay.io/projectquay/golang:1.26 /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 
 USER jenkins

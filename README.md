@@ -8,7 +8,7 @@ Built with [cobra](https://github.com/spf13/cobra) for the CLI and [telebot v4](
 
 ## Requirements
 
-- Go 1.25+
+- Go 1.26+
 - `make` (optional, for the shortcuts below)
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
 
@@ -50,10 +50,10 @@ make build
 ./gbot start
 ```
 
-When the bot starts you will see:
+The bot logs JSON lines. When it has connected to Telegram you will see:
 
-```
-gBot <version> started
+```json
+{"time":"...","level":"INFO","msg":"gBot started","version":"<version>"}
 ```
 
 The version is taken from git automatically: `<last tag>-<short commit>`, e.g. `v1.0.0-ce7828e`
@@ -80,6 +80,8 @@ Now open your bot in Telegram and send `/start`.
 | `/version`      | Show the bot version                                     |
 | `/conversation` | Start a short conversation with inline **Yes/No** buttons |
 | `/about`        | Information about the bot                                |
+| `/demo_error`   | Simulate a failure, the reply contains the trace id (monitoring demo) |
+| `/demo_slow`    | Answer after 1.5–3 s, the reply contains the trace id (monitoring demo) |
 
 The bot also replies to plain text messages:
 
@@ -88,6 +90,24 @@ The bot also replies to plain text messages:
 | `hello` / `hi`   | Greets you by your first name                |
 | `version`        | Shows the bot version                        |
 | anything else    | Suggests typing `/help`                      |
+
+## Observability
+
+Every Telegram update is one trace. The same trace id is in all three signals:
+
+| Signal  | What | Where it goes |
+|---------|------|---------------|
+| Traces  | `update <command>` with child spans `telegram <method>` for the Bot API calls | OTLP gRPC |
+| Metrics | `gbot.updates` (counter: `command`, `status`), `gbot.update.duration` and `gbot.telegram.request.duration` (histograms, seconds), with trace ids as exemplars | OTLP gRPC, every 10 s |
+| Logs    | one JSON line per update with `trace_id`, `span_id`, `command`, `status`, `duration_ms` | stdout |
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the URL of an OpenTelemetry Collector to export traces and metrics, e.g.
+`http://localhost:4317`. The scheme is required. Without the variable nothing is exported and the bot works as usual.
+
+Message texts, user names and chat ids are never recorded. Errors of the long polling itself (for example
+`409 Conflict` from a second instance) are not logged: telebot does not report them.
+
+The monitoring stack for Kubernetes is in [gbot-monitoring](https://github.com/vystepanenko/gbot-monitoring).
 
 ## Make targets
 
@@ -115,7 +135,7 @@ Linux, arm, macOS and Windows.
 
 ### Requirements
 
-- `make`, `git`, Go 1.25+ (for local binaries)
+- `make`, `git`, Go 1.26+ (for local binaries)
 - Docker 23+ with BuildKit enabled (the default). A plain `docker build` is used, **no buildx and no QEMU** needed
 - **Windows:** run `make` from Git Bash, MSYS2 or WSL (`uname` is needed to detect the host platform); `cmd.exe` and PowerShell are not supported
 - Push to the registry only: `docker login ghcr.io`
@@ -249,7 +269,7 @@ or Flux (see [CI/CD](#cicd) and [Delivery with Flux](#delivery-with-flux)). The 
 
    Then send `/start` to the bot in Telegram.
 
-Chart values (chart `1.1.0` in [`helm/`](helm); the image is `<registry>/<repository>:<tag>-<os>-<arch>`):
+Chart values (chart `1.2.0` in [`helm/`](helm); the image is `<registry>/<repository>:<tag>-<os>-<arch>`):
 
 | Value                  | Default              | Description                                                      |
 |------------------------|----------------------|------------------------------------------------------------------|
@@ -260,6 +280,8 @@ Chart values (chart `1.1.0` in [`helm/`](helm); the image is `<registry>/<reposi
 | `image.arch`           | `amd64`              | Image architecture, the tag suffix                               |
 | `teleToken.secretName` | `gbot`               | Secret with the bot token, read into `TELE_TOKEN`                |
 | `teleToken.secretKey`  | `token`              | Key of the token in that Secret                                  |
+| `otel.endpoint`        | `""`                 | OpenTelemetry Collector URL with the scheme, e.g. `http://otel-collector.monitoring:4317`; empty = no export |
+| `resources`            | 10m / 32Mi, limit 128Mi | Container resources                                           |
 | `replicaCount`         | `1`                  | Keep 1: a second replica with the same token gets `409 Conflict` |
 
 Chart `1.0.0` (the published release) has `image.repository: ghcr.io/vystepanenko`, `image.tag: v1.0.0`,
@@ -369,7 +391,7 @@ it (a re-run checks out the same commit and is rejected again): the run of the n
 export KUBECONFIG=~/.kube/gbot-argocd.yaml
 kubectl get application gbot -n argocd     # SYNC STATUS Synced, HEALTH STATUS Healthy
 kubectl get pods -n gbot                   # Running, 0 restarts
-kubectl logs -n gbot deploy/gbot           # gBot v1.0.0-<commit> started
+kubectl logs -n gbot deploy/gbot           # "msg":"gBot started","version":"v1.0.0-<commit>"
 ```
 
 Then send `/version` to the bot: it answers with the same `v1.0.0-<commit>` as `image.tag` in `helm/values.yaml`.
@@ -390,7 +412,7 @@ with Terraform in [tf-gke-infra](https://github.com/vystepanenko/tf-gke-infra); 
 | `GitRepository gbot` | this repo, branch `develop`, checked every minute |
 | `HelmRelease gbot` | chart `./helm` from `GitRepository/gbot`, `reconcileStrategy: Revision`, every minute |
 
-`reconcileStrategy: Revision` builds a new chart artifact (`1.1.0+<commit>`) for every commit on `develop`.
+`reconcileStrategy: Revision` builds a new chart artifact (`1.2.0+<commit>`) for every commit on `develop`.
 With the default `ChartVersion` Flux would only upgrade when `version` in `helm/Chart.yaml` changes, and CI
 changes `image.tag` in `values.yaml`, not the chart version. The Secret `gbot` is created by hand in the `gbot`
 namespace, before the `HelmRelease` is committed (`kubectl -n gbot create secret generic gbot --from-literal=token=...`,
@@ -398,7 +420,7 @@ see [flux-gitops](https://github.com/vystepanenko/flux-gitops#the-token-secret))
 
 ```bash
 flux get sources git gbot -n gbot     # develop@sha1:<commit of the tag update>
-flux get helmreleases -n gbot         # 1.1.0+<same commit>, Ready
+flux get helmreleases -n gbot         # 1.2.0+<same commit>, Ready
 kubectl get deploy gbot -n gbot -o jsonpath='{..image}'   # ...:v1.0.0-<code commit>-linux-amd64
 ```
 
@@ -428,9 +450,9 @@ Jenkins runs in a local [kind](https://kind.sigs.k8s.io/) cluster, installed wit
 - the job `gbot` is created at startup by Configuration as Code + Job DSL.
 
 ```bash
-docker build -t gbot-jenkins:2.580.2-jdk25-go1.25 pipeline/jenkins
+docker build -t gbot-jenkins:2.580.2-jdk25-go1.26 pipeline/jenkins
 kind create cluster --name jenkins --kubeconfig ~/.kube/jenkins-kind.yaml
-kind load docker-image gbot-jenkins:2.580.2-jdk25-go1.25 --name jenkins
+kind load docker-image gbot-jenkins:2.580.2-jdk25-go1.26 --name jenkins
 
 export KUBECONFIG=~/.kube/jenkins-kind.yaml
 kubectl config current-context    # kind-jenkins
@@ -484,7 +506,7 @@ ported to GitLab CI/CD. The repository is pushed to GitLab as a second remote:
 [gitlab.com/vystepanenko/gbot](https://gitlab.com/vystepanenko/gbot), where the pipeline runs on GitLab.com
 instance runners.
 
-Jobs: `lint` → `test` → `build`. Every job runs in `quay.io/projectquay/golang:1.25` (the toolchain of the
+Jobs: `lint` → `test` → `build`. Every job runs in `quay.io/projectquay/golang:1.26` (the toolchain of the
 `Dockerfile` builder) and calls the same make targets as Jenkins. `build` keeps one binary as the job
 artifact: `gbot`, or `gbot.exe` for Windows.
 
@@ -538,20 +560,24 @@ artifact: `gbot`, or `gbot.exe` for Windows.
 │   └── jenkins/          # Jenkins controller image (make + Go) and Helm chart values
 ├── helm/                 # Helm chart `gbot`
 │   ├── Chart.yaml        # chart version and appVersion
-│   ├── values.yaml       # image (tag updated by CI) and TELE_TOKEN Secret settings
+│   ├── values.yaml       # image (tag updated by CI), TELE_TOKEN Secret and OpenTelemetry settings
 │   └── templates/        # Deployment, helpers, install notes
 ├── cmd/                  # CLI commands (cobra)
 │   ├── root.go           # root command
 │   ├── gbot.go           # `gbot` (`start`) command: creates and starts the bot
 │   └── version.go        # `version` command and appVersion variable
-└── internal/bot/         # Telegram bot logic
-    ├── bot.go            # command list and handler registration (Register)
-    ├── start.go          # /start
-    ├── help.go           # /help (generated from the command list)
-    ├── text.go           # plain text messages (OnText)
-    ├── version.go        # /version
-    ├── about.go          # /about
-    └── conversation.go   # /conversation and inline buttons
+└── internal/
+    ├── telemetry/        # OpenTelemetry providers and the JSON logger with trace ids
+    └── bot/              # Telegram bot logic
+        ├── bot.go        # command list and handler registration (Register)
+        ├── instrument.go # trace, metrics and log line around every handler
+        ├── start.go      # /start
+        ├── help.go       # /help (generated from the command list)
+        ├── text.go       # plain text messages (OnText)
+        ├── version.go    # /version
+        ├── about.go      # /about
+        ├── demo.go       # /demo_error and /demo_slow
+        └── conversation.go # /conversation and inline buttons
 ```
 
 ## Adding a new bot command
@@ -569,5 +595,5 @@ artifact: `gbot`, or `gbot.exe` for Windows.
    ```
 4. Register it in `Register`:
    ```go
-   gbot.Handle(cmdPing.name, handlePing)
+   handleCommand(cmdPing, handlePing)
    ```

@@ -1,18 +1,24 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	telebot "gopkg.in/telebot.v4"
 
 	"github.com/vystepanenko/gBot/internal/bot"
+	"github.com/vystepanenko/gBot/internal/telemetry"
 )
 
-// gbotCmd represents the gbot command
+const handlersTimeout = 5 * time.Second
+
 var gbotCmd = &cobra.Command{
 	Use:     "gbot",
 	Aliases: []string{"start"},
@@ -26,25 +32,58 @@ func init() {
 }
 
 func runGBot(cmd *cobra.Command, args []string) {
-	fmt.Printf("gBot %s started\n", appVersion)
+	slog.SetDefault(telemetry.NewLogger(os.Stdout))
 
+	if err := serve(); err != nil {
+		slog.Error("gBot failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func serve() error {
 	TelebotToken := os.Getenv("TELE_TOKEN")
 
 	if TelebotToken == "" {
-		log.Fatal("TELE_TOKEN environment variable is not set")
+		return errors.New("TELE_TOKEN environment variable is not set")
+	}
+
+	shutdownTelemetry, err := telemetry.Setup(context.Background(), appVersion)
+	if err != nil {
+		return err
 	}
 
 	gBot, err := telebot.NewBot(telebot.Settings{
 		Token:  TelebotToken,
 		Poller: &telebot.LongPoller{Timeout: 10 * time.Second},
+		OnError: func(err error, _ telebot.Context) {
+			slog.Error("telebot error", "error", err)
+		},
 	})
 	if err != nil {
-		log.Fatalf("Check TELE_TOKEN environment variable. %s", err)
+		return fmt.Errorf("check TELE_TOKEN environment variable: %w", err)
 	}
 
-	bot.Register(gBot, appVersion)
+	waitForHandlers, err := bot.Register(gBot, appVersion)
+	if err != nil {
+		return err
+	}
 
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		gBot.Stop()
+	}()
+
+	slog.Info("gBot started", "version", appVersion)
 	gBot.Start()
+
+	waitForHandlers(handlersTimeout)
+	if err := shutdownTelemetry(); err != nil {
+		slog.Warn("telemetry was not flushed", "error", err)
+	}
+	slog.Info("gBot stopped")
+	return nil
 }
 
 // just because "перевірка цього очікує одному файлі"

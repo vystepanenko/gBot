@@ -28,7 +28,7 @@ workflow:
     - when: always
 
 default:
-  image: quay.io/projectquay/golang:1.25
+  image: quay.io/projectquay/golang:1.26
 
 # Read by the Makefile (TARGETOS / TARGETARCH / EXT)
 variables:

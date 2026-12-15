@@ -1,5 +1,5 @@
 # Builder runs natively on the build host and cross-compiles for the target platform
-FROM --platform=$BUILDPLATFORM quay.io/projectquay/golang:1.25 AS builder
+FROM --platform=$BUILDPLATFORM quay.io/projectquay/golang:1.26 AS builder
 
 WORKDIR /src
 

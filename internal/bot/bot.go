@@ -2,6 +2,10 @@
 package bot
 
 import (
+	"fmt"
+	"strings"
+	"time"
+
 	telebot "gopkg.in/telebot.v4"
 )
 
@@ -16,29 +20,49 @@ var (
 	cmdVersion      = command{name: "/version", description: "show bot version"}
 	cmdConversation = command{name: "/conversation", description: "start a conversation"}
 	cmdAbout        = command{name: "/about", description: "about this bot"}
+	cmdDemoError    = command{name: "/demo_error", description: "simulate a failure (monitoring demo)"}
+	cmdDemoSlow     = command{name: "/demo_slow", description: "simulate a slow response (monitoring demo)"}
 )
 
-// commands is the list shown by /help, in display order
 var commands = []command{
 	cmdStart,
 	cmdHelp,
 	cmdVersion,
 	cmdConversation,
 	cmdAbout,
+	cmdDemoError,
+	cmdDemoSlow,
 }
 
-// Register attaches all bot handlers to b
-func Register(gbot *telebot.Bot, appVersion string) {
-	gbot.Handle(cmdStart.name, handleStart)
-	gbot.Handle(cmdHelp.name, handleHelp)
-	gbot.Handle(cmdVersion.name, versionHandler(appVersion))
-	gbot.Handle(cmdConversation.name, handleConversation)
-	gbot.Handle(&btnYes, handleConversationYes)
-	gbot.Handle(&btnNo, handleConversationNo)
-	gbot.Handle(&btnSecretYes, handleSecretYes)
-	gbot.Handle(&btnSecretNo, handleSecretNo)
-	gbot.Handle(cmdAbout.name, handleAbout)
-	gbot.Handle(telebot.OnText, textHandler(appVersion))
+// Register must be called after telemetry.Setup: it takes the tracer and meter from the global
+// providers. The returned function waits for the running handlers.
+func Register(gbot *telebot.Bot, appVersion string) (func(timeout time.Duration), error) {
+	i, err := newInstrumentation()
+	if err != nil {
+		return nil, fmt.Errorf("create metrics: %w", err)
+	}
+
+	handleCommand := func(cmd command, handler telebot.HandlerFunc) {
+		gbot.Handle(cmd.name, i.instrument(strings.TrimPrefix(cmd.name, "/"), handler))
+	}
+	handleButton := func(btn telebot.Btn, handler telebot.HandlerFunc) {
+		gbot.Handle(&btn, i.instrument(btn.Unique, handler))
+	}
+
+	handleCommand(cmdStart, handleStart)
+	handleCommand(cmdHelp, handleHelp)
+	handleCommand(cmdVersion, versionHandler(appVersion))
+	handleCommand(cmdConversation, handleConversation)
+	handleButton(btnYes, handleConversationYes)
+	handleButton(btnNo, handleConversationNo)
+	handleButton(btnSecretYes, handleSecretYes)
+	handleButton(btnSecretNo, handleSecretNo)
+	handleCommand(cmdAbout, handleAbout)
+	handleCommand(cmdDemoError, i.handleDemoError)
+	handleCommand(cmdDemoSlow, i.demoSlowHandler(randomDemoDelay))
+	gbot.Handle(telebot.OnText, i.instrument("text", textHandler(appVersion)))
+
+	return i.wait, nil
 }
 
 // just because "перевірка цього очікує саме в одному файлі"

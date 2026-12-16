@@ -25,7 +25,7 @@ const (
 )
 
 // Setup returns a function that flushes the telemetry. Without OTEL_EXPORTER_OTLP_ENDPOINT nothing
-// is exported, but the providers are still installed: the no-op ones give logs an all-zero trace id.
+// is exported, but the providers are still installed: the no-op ones would leave logs without a trace id.
 func Setup(ctx context.Context, version string) (func() error, error) {
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
 		slog.Error("telemetry error", "error", err)

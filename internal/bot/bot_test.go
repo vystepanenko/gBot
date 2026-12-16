@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ const (
 	testToken   = "123456:AAfake-token"
 	testVersion = "v0.0.0-test"
 	userName    = "Oleksandra"
+	chatID      = 987654321
 )
 
 type telegramRequest struct {
@@ -95,18 +97,18 @@ func newTestBot(t *testing.T) *testBot {
 func (tb *testBot) sendText(text string) {
 	tb.ProcessUpdate(telebot.Update{ID: 7, Message: &telebot.Message{
 		Text:   text,
-		Sender: &telebot.User{ID: 42, FirstName: userName},
-		Chat:   &telebot.Chat{ID: 42},
+		Sender: &telebot.User{ID: chatID, FirstName: userName},
+		Chat:   &telebot.Chat{ID: chatID},
 	}})
 }
 
 func (tb *testBot) pressButton(unique string) {
-	user := &telebot.User{ID: 42, FirstName: userName}
+	user := &telebot.User{ID: chatID, FirstName: userName}
 	tb.ProcessUpdate(telebot.Update{ID: 8, Callback: &telebot.Callback{
 		ID:      "1",
 		Data:    "\f" + unique,
 		Sender:  user,
-		Message: &telebot.Message{ID: 1, Sender: user, Chat: &telebot.Chat{ID: 42}},
+		Message: &telebot.Message{ID: 1, Sender: user, Chat: &telebot.Chat{ID: chatID}},
 	}})
 }
 
@@ -172,6 +174,12 @@ func TestUpdateProducesOneCorrelatedTrace(t *testing.T) {
 		{"about", func(b *testBot) { b.sendText("/about") }, "about", []string{"telegram sendMessage"}},
 		{"plain text", func(b *testBot) { b.sendText("hello") }, "text", []string{"telegram sendMessage"}},
 		{"unknown command", func(b *testBot) { b.sendText("/nope") }, "text", []string{"telegram sendMessage"}},
+		{"conversation no", func(b *testBot) { b.pressButton("conversation_no") }, "conversation_no",
+			[]string{"telegram answerCallbackQuery", "telegram sendMessage"}},
+		{"secret yes", func(b *testBot) { b.pressButton("secret_yes") }, "secret_yes",
+			[]string{"telegram answerCallbackQuery", "telegram sendMessage"}},
+		{"secret no", func(b *testBot) { b.pressButton("secret_no") }, "secret_no",
+			[]string{"telegram answerCallbackQuery", "telegram sendMessage"}},
 		{"inline button", func(b *testBot) { b.pressButton("conversation_yes") }, "conversation_yes",
 			[]string{"telegram answerCallbackQuery", "telegram sendMessage"}},
 	}
@@ -316,7 +324,7 @@ func TestUserDataStaysOutOfTelemetry(t *testing.T) {
 	tb.sendText("hello")
 
 	telemetryDump := fmt.Sprintf("%+v %+v %s", tb.spans.GetSpans(), tb.metrics(t), tb.logs)
-	for _, private := range []string{secretText, userName} {
+	for _, private := range []string{secretText, userName, strconv.Itoa(chatID)} {
 		if strings.Contains(telemetryDump, private) {
 			t.Errorf("telemetry contains %q", private)
 		}
@@ -336,8 +344,77 @@ func TestTelegramFailureIsReportedWithoutTheToken(t *testing.T) {
 	if lines := tb.logLines(t); len(lines) != 1 || lines[0]["status"] != "error" {
 		t.Errorf("unexpected log: %s", tb.logs)
 	}
-	if dump := fmt.Sprintf("%+v %s", tb.spans.GetSpans(), tb.logs); strings.Contains(dump, testToken) {
+	if dump := fmt.Sprintf("%+v %+v %s", tb.spans.GetSpans(), tb.metrics(t), tb.logs); strings.Contains(dump, testToken) {
 		t.Error("the bot token leaked into telemetry")
+	}
+}
+
+func TestPanicIsReportedAndDoesNotStopTheBot(t *testing.T) {
+	tb := newTestBot(t)
+	i, err := newInstrumentation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb.Handle("/panic", i.instrument("panic", func(telebot.Context) error { panic("broken handler") }))
+	tb.sendText("/panic")
+
+	root := tb.rootSpan(t)
+	if root.Status.Code != codes.Error {
+		t.Errorf("span status %v, want error", root.Status)
+	}
+	lines := tb.logLines(t)
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines, want the panic and the update: %s", len(lines), tb.logs)
+	}
+	for _, line := range lines {
+		if line["level"] != "ERROR" || line["trace_id"] != root.SpanContext.TraceID().String() {
+			t.Errorf("log line does not match the trace: %v", line)
+		}
+	}
+	if updates := tb.countedUpdates(t); len(updates) != 1 {
+		t.Errorf("the failed update was not counted: %+v", updates)
+	}
+}
+
+func TestStopLetsTheReplyInFlightFinish(t *testing.T) {
+	replying, reply := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		switch path.Base(r.URL.Path) {
+		case "getUpdates":
+			<-r.Context().Done()
+		case "sendMessage":
+			close(replying)
+			<-reply
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"chat":{"id":1}}}`)
+		}
+	}))
+	defer server.Close()
+	gbot, err := telebot.NewBot(telebot.Settings{
+		URL:     server.URL,
+		Token:   testToken,
+		Offline: true,
+		Client:  NewHTTPClient(),
+		Poller:  &telebot.LongPoller{Timeout: time.Minute},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, sent := make(chan struct{}), make(chan error, 1)
+	go func() { gbot.Start(); close(stopped) }()
+	go func() {
+		_, err := gbot.Send(&telebot.Chat{ID: 1}, "hello")
+		sent <- err
+	}()
+	<-replying
+
+	gbot.Stop()
+	<-stopped
+	// The cancellation, if any, reaches the request in another goroutine
+	time.Sleep(50 * time.Millisecond)
+	close(reply)
+	if err := <-sent; err != nil {
+		t.Errorf("the reply was cancelled: %v", err)
 	}
 }
 

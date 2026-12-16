@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -41,7 +42,7 @@ func runGBot(cmd *cobra.Command, args []string) {
 }
 
 func serve() error {
-	TelebotToken := os.Getenv("TELE_TOKEN")
+	TelebotToken := strings.TrimSpace(os.Getenv("TELE_TOKEN"))
 
 	if TelebotToken == "" {
 		return errors.New("TELE_TOKEN environment variable is not set")
@@ -54,6 +55,7 @@ func serve() error {
 
 	gBot, err := telebot.NewBot(telebot.Settings{
 		Token:  TelebotToken,
+		Client: bot.NewHTTPClient(),
 		Poller: &telebot.LongPoller{Timeout: 10 * time.Second},
 		OnError: func(err error, _ telebot.Context) {
 			slog.Error("telebot error", "error", err)

@@ -3,7 +3,9 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -19,7 +21,7 @@ const instrumentationName = "github.com/vystepanenko/gBot/internal/bot"
 
 // The SDK default buckets are meant for milliseconds, these histograms record seconds
 var durationBuckets = metric.WithExplicitBucketBoundaries(
-	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
+	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 3.5, 5, 10,
 )
 
 type instrumentation struct {
@@ -77,7 +79,9 @@ func (i *instrumentation) instrument(command string, handler telebot.HandlerFunc
 			),
 		)
 
-		err := handler(&tracedContext{Context: tc, ctx: ctx, instrumentation: i})
+		err := recoverPanic(ctx, func() error {
+			return handler(&tracedContext{Context: tc, ctx: ctx, instrumentation: i})
+		})
 
 		duration := time.Since(start)
 		endSpan(span, err)
@@ -104,6 +108,17 @@ func (i *instrumentation) instrument(command string, handler telebot.HandlerFunc
 	}
 }
 
+// telebot does not recover from panics: the process would die before the update is reported.
+func recoverPanic(ctx context.Context, call func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.ErrorContext(ctx, "handler panic", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return call()
+}
+
 // wait blocks until the running handlers return: telebot's Stop does not wait for them.
 func (i *instrumentation) wait(timeout time.Duration) {
 	done := make(chan struct{})
@@ -119,8 +134,9 @@ func (i *instrumentation) wait(timeout time.Duration) {
 	}
 }
 
-// tracedContext adds client spans to the Telegram calls the handlers make. An instrumented HTTP
-// client can't do it: telebot drops the caller's context, and the request URL contains the bot token.
+// tracedContext adds client spans to the Telegram calls the handlers make: Send and Respond, any other
+// method needs its own wrapper. An instrumented HTTP client can't do it: telebot drops the caller's
+// context, and the request URL contains the bot token.
 type tracedContext struct {
 	telebot.Context
 	ctx             context.Context

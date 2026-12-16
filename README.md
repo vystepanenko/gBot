@@ -93,7 +93,7 @@ The bot also replies to plain text messages:
 
 ## Observability
 
-Every Telegram update is one trace. The same trace id is in all three signals:
+Every update that the bot handles is one trace. The same trace id is in all three signals:
 
 | Signal  | What | Where it goes |
 |---------|------|---------------|

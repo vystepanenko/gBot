@@ -4,7 +4,7 @@ replicaCount: 1
 image:
   registry: ghcr.io
   repository: vystepanenko/gbot
-  tag: v1.0.0-8405e31
+  tag: v1.0.0-54183e6
   os: linux
   arch: amd64
   pullPolicy: IfNotPresent

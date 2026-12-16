@@ -57,6 +57,13 @@ func newInstrumentation() (*instrumentation, error) {
 
 // command must be a fixed name, never user input: it becomes a metric label.
 func (i *instrumentation) instrument(command string, handler telebot.HandlerFunc) telebot.HandlerFunc {
+	// Without a zero value Prometheus sees no increase when the first update of a command arrives
+	for _, status := range []string{"ok", "error"} {
+		i.updates.Add(context.Background(), 0, metric.WithAttributes(
+			attribute.String("command", command), attribute.String("status", status),
+		))
+	}
+
 	return func(tc telebot.Context) error {
 		i.running.Add(1)
 		defer i.running.Done()

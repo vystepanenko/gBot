@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,12 @@ func (tb *testBot) metrics(t *testing.T) map[string]metricdata.Aggregation {
 	return byName
 }
 
+func (tb *testBot) countedUpdates(t *testing.T) []metricdata.DataPoint[int64] {
+	t.Helper()
+	points := tb.metrics(t)["gbot.updates"].(metricdata.Sum[int64]).DataPoints
+	return slices.DeleteFunc(points, func(p metricdata.DataPoint[int64]) bool { return p.Value == 0 })
+}
+
 func (tb *testBot) rootSpan(t *testing.T) tracetest.SpanStub {
 	t.Helper()
 	var roots []tracetest.SpanStub
@@ -200,8 +207,7 @@ func TestUpdateProducesOneCorrelatedTrace(t *testing.T) {
 				t.Errorf("log line does not match the trace %s: %v", traceID, lines[0])
 			}
 
-			metrics := tb.metrics(t)
-			updates := metrics["gbot.updates"].(metricdata.Sum[int64]).DataPoints
+			updates := tb.countedUpdates(t)
 			if len(updates) != 1 || updates[0].Value != 1 {
 				t.Fatalf("unexpected update counter: %+v", updates)
 			}
@@ -212,7 +218,7 @@ func TestUpdateProducesOneCorrelatedTrace(t *testing.T) {
 				t.Errorf("counter exemplar does not point to the trace: %+v", ex)
 			}
 
-			duration := metrics["gbot.update.duration"].(metricdata.Histogram[float64]).DataPoints[0]
+			duration := tb.metrics(t)["gbot.update.duration"].(metricdata.Histogram[float64]).DataPoints[0]
 			if ex := duration.Exemplars; len(ex) != 1 || !bytes.Equal(ex[0].TraceID, traceID[:]) {
 				t.Errorf("histogram exemplar does not point to the trace: %+v", ex)
 			}
@@ -222,6 +228,24 @@ func TestUpdateProducesOneCorrelatedTrace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCountersAreExportedBeforeTheFirstUpdate(t *testing.T) {
+	tb := newTestBot(t)
+
+	statuses := map[string]int{}
+	for _, point := range tb.metrics(t)["gbot.updates"].(metricdata.Sum[int64]).DataPoints {
+		if point.Value != 0 {
+			t.Errorf("counter %v starts at %d, want 0", point.Attributes, point.Value)
+		}
+		if command, _ := point.Attributes.Value("command"); command.AsString() == "demo_error" {
+			status, _ := point.Attributes.Value("status")
+			statuses[status.AsString()]++
+		}
+	}
+	if statuses["ok"] != 1 || statuses["error"] != 1 || len(statuses) != 2 {
+		t.Errorf("demo_error counters by status: %v, want one ok and one error", statuses)
 	}
 }
 
@@ -243,7 +267,10 @@ func TestDemoErrorIsReportedOnceAndAnswered(t *testing.T) {
 		t.Errorf("unexpected log line: %v", lines[0])
 	}
 
-	updates := tb.metrics(t)["gbot.updates"].(metricdata.Sum[int64]).DataPoints
+	updates := tb.countedUpdates(t)
+	if len(updates) != 1 {
+		t.Fatalf("unexpected update counter: %+v", updates)
+	}
 	if status, _ := updates[0].Attributes.Value("status"); status.AsString() != "error" {
 		t.Errorf("counter status %q, want error", status.AsString())
 	}
